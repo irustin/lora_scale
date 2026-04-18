@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
+mainmenu "LoRa scale node"
+
+source "Kconfig.zephyr"
