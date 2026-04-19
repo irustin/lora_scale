@@ -2,9 +2,10 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Heltec WiFi LoRa 32 V3 (HTIT-WB32LA_V3) scale node:
- *   - NAU7802 load cell on I2C0 (SDA=GPIO17, SCL=GPIO18, addr 0x2A)
+ *   - NAU7802 load cell on I2C1 / GPIO2(SDA)+GPIO4(SCL) (J3 header pins);
+ *     see app.overlay: nuvoton,nau7802
  *   - SX1262 LoRa modem on SPI2 driven by Zephyr's LoRaWAN stack
- *   - SSD1306 128x64 OLED on I2C0 (status pages + calibration UI)
+ *   - SSD1306 128x64 OLED on the on-board I2C0 (status pages + calibration UI)
  *   - USER key (GPIO0) for short-press page cycle and long-press calibration
  *   - vbatt voltage divider on ADC1.0 (gated by GPIO37 / adc_ctrl)
  *   - White LED on GPIO35 (`led0`): optional heartbeat on each load-cell sample
@@ -23,7 +24,7 @@
 
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
-#include <zephyr/drivers/i2c.h>
+#include <zephyr/drivers/nau7802.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/lorawan/lorawan.h>
@@ -36,14 +37,17 @@
 #include "cal.h"
 #include "heartbeat_led.h"
 #include "lw_keys.h"
-#include "nau7802.h"
 #include "node_id.h"
 #include "nvs_store.h"
 #include "ui.h"
 
 LOG_MODULE_REGISTER(lora_scale, LOG_LEVEL_INF);
 
-#define NAU7802_I2C_ADDR 0x2a
+#if !DT_HAS_COMPAT_STATUS_OKAY(nuvoton_nau7802)
+#error "Devicetree must define a status okay nuvoton,nau7802 node (see app.overlay)."
+#endif
+
+static const struct device *const nau7802_dev = DEVICE_DT_GET_ONE(nuvoton_nau7802);
 
 #define LW_TX_PORT       2
 #define BATT_REFRESH_MS  30000U
@@ -60,11 +64,6 @@ struct __packed scale_uplink {
 
 #define UL_FLAG_CAL_VALID   BIT(0)
 #define UL_FLAG_HAVE_SAMPLE BIT(1)
-
-static const struct i2c_dt_spec nau7802_bus = {
-	.bus = DEVICE_DT_GET(DT_NODELABEL(i2c0)),
-	.addr = NAU7802_I2C_ADDR,
-};
 
 static const struct device *const lora_dev = DEVICE_DT_GET(DT_ALIAS(lora0));
 
@@ -92,7 +91,7 @@ static int ui_sampler(int32_t *out_raw)
 	if (!g.nau_available) {
 		return -ENODEV;
 	}
-	return nau7802_read_raw(&nau7802_bus, out_raw);
+	return nau7802_read_raw(nau7802_dev, out_raw);
 }
 
 static void publish_status(void)
@@ -318,7 +317,7 @@ static void sample_load_cell(void)
 		return;
 	}
 
-	rc = nau7802_read_raw(&nau7802_bus, &raw);
+	rc = nau7802_read_raw(nau7802_dev, &raw);
 	if (rc != 0) {
 		LOG_WRN("nau7802_read_raw: %d", rc);
 		return;
@@ -462,16 +461,11 @@ int main(void)
 
 	(void)heartbeat_led_init();
 
-	if (device_is_ready(nau7802_bus.bus)) {
-		rc = nau7802_init(&nau7802_bus);
-		if (rc == 0) {
-			g.nau_available = true;
-			LOG_INF("NAU7802 ready @ I2C0/0x%02x", NAU7802_I2C_ADDR);
-		} else {
-			LOG_WRN("NAU7802 init failed: %d (continuing)", rc);
-		}
+	if (device_is_ready(nau7802_dev)) {
+		g.nau_available = true;
+		LOG_INF("NAU7802 device ready");
 	} else {
-		LOG_ERR("I2C0 bus not ready");
+		LOG_WRN("NAU7802 not ready (driver init failed or missing); continuing");
 	}
 
 	rc = ui_init(ui_sampler);

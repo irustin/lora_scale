@@ -13,8 +13,6 @@ Zephyr application for the **Heltec WiFi LoRa 32 V3** (`heltec_wifi_lora32_v3/es
 This repository includes a west manifest (`west.yml`) and supports an in-tree
 workspace under `build/`.
 
-Recommended layout:
-
 ### Initial setup (from this repo root)
 
 ```bash
@@ -22,15 +20,15 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 west update
-pip install -r build/zephyr/scripts/requirements.txt
+pip install -r build/ext/zephyr/scripts/requirements.txt
 ```
 
 For each new shell session:
 
 ```bash
 source .venv/bin/activate
-export ZEPHYR_BASE="$PWD/build/zephyr"
-source build/zephyr/zephyr-env.sh
+export ZEPHYR_BASE="$PWD/build/ext/zephyr"
+source build/ext/zephyr/zephyr-env.sh
 ```
 
 ## Build
@@ -38,21 +36,15 @@ source build/zephyr/zephyr-env.sh
 From the **repo root**:
 
 ```bash
-west build -d build -b heltec_wifi_lora32_v3/esp32s3/procpu app
+west build app
 ```
 
 Notes:
 
-- `build/` is both the west workspace root and build output path in this flow.
+- With the workspace `.west/config` defaults, the build directory is
+  `build/<board>/<app>/` (for example `build/heltec_wifi_lora32_v3/esp32s3/procpu/app/`).
+- Incremental rebuilds: `west build app` from the repo root (same as the first build).
+- Keep the venv **activated** during `west build`; Zephyr runs the `esptool`
+  CLI when producing the ESP32 image, and it comes from `requirements.txt`.
 
-Incremental rebuild:
 
-```bash
-west build -d build
-```
-
-## Flash
-
-```bash
-west flash -d build
-```

@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: Apache-2.0
+description: |
+  Nuvoton NAU7802 24-bit I2C ADC for bridge / load-cell sensing.
+
+  Datasheet: NAU7802 Rev 2.6 (Dec 4, 2023). See datasheets/ in this repo.
+
+  All `nuvoton,*` properties below configure power-on initialization values
+  the driver writes to PU_CTRL / CTRL1 / CTRL2 / PGA / PWR_CTRL after reset.
+  They can still be changed at runtime through the driver API or shell.
+
+  drdy-gpios is optional: when present the driver waits on the host GPIO
+  (configured as DRDY by the chip via CTRL1) instead of polling PU_CTRL.CR.
+
+compatible: "nuvoton,nau7802"
+
+include: ["i2c-device.yaml"]
+
+properties:
+  reg:
+    required: true
+
+  drdy-gpios:
+    type: phandle-array
+    description: |
+      Optional host GPIO wired to NAU7802 INT/DRDY. When omitted, conversion
+      completion is detected by polling the CR bit in PU_CTRL.
+
+  nuvoton,gain:
+    type: int
+    default: 128
+    enum: [1, 2, 4, 8, 16, 32, 64, 128]
+    description: |
+      PGA gain (CTRL1.PGA, datasheet §4.2). 128 is typical for load-cell
+      bridges with low-mV/V output.
+
+  nuvoton,sample-rate-sps:
+    type: int
+    default: 80
+    enum: [10, 20, 40, 80, 320]
+    description: |
+      ADC conversion rate in samples/sec (CTRL2.CRS, datasheet §4.3).
+
+  nuvoton,channel:
+    type: int
+    default: 1
+    enum: [1, 2]
+    description: |
+      Differential analog input channel (CTRL2.CHS, datasheet §4.3).
+
+  nuvoton,avdd-source:
+    type: string
+    default: "internal"
+    enum:
+      - "internal" # AVDDS=1, internal LDO programmed via nuvoton,ldo-microvolt
+      - "external" # AVDDS=0, AVDD/LDO pin driven externally
+    description: |
+      AVDD power source (PU_CTRL.AVDDS, datasheet §4.1).
+
+  nuvoton,ldo-microvolt:
+    type: int
+    default: 3300000
+    enum: [2400000, 2700000, 3000000, 3300000, 3600000, 3900000, 4200000, 4500000]
+    description: |
+      Internal LDO output voltage (CTRL1.VLDO, datasheet §4.2). Only
+      programmed when nuvoton,avdd-source = "internal".
+
+  nuvoton,clock-source:
+    type: string
+    default: "internal-rc"
+    enum:
+      - "internal-rc"      # PU_CTRL.OSCS = 0 (4.9152 MHz on-chip RC)
+      - "external-crystal" # PU_CTRL.OSCS = 1 (XIN/XOUT 4.9152 MHz crystal)
+    description: |
+      System clock source (PU_CTRL.OSCS, datasheet §4.1 / §1.16).
+
+  nuvoton,pga-bypass:
+    type: boolean
+    description: |
+      Bypass the PGA (PGA.PGA_BYP, datasheet §4.15 / §2.3). Useful when the
+      input common-mode is near AVSS or AVDD; only positive codes are
+      produced for single-ended inputs.
+
+  nuvoton,pga-buffer-disable:
+    type: boolean
+    description: |
+      Disable the PGA output buffer (clear PGA.PGA_BUF_EN). The default
+      enables the buffer to match the recommended setup with an external
+      filter cap on the PGA output (see §2.4).
+
+  nuvoton,pga-cap-disable:
+    type: boolean
+    description: |
+      Disable the on-chip PGA filter cap (clear PWR_CTRL.PGA_CAP_EN). By
+      default the driver enables it; the recommended Cfilter values
+      (datasheet §2.4) on VIN2P/VIN2N pads are 330 pF (3.3V) / 680 pF (4.5V).
+
+  nuvoton,pga-chopper-disable:
+    type: boolean
+    description: |
+      Disable the PGA chopper (PGA.PGACHPDIS = 1, datasheet §4.15).
+
+  nuvoton,ldomode-stable:
+    type: boolean
+    description: |
+      Set PGA.LDOMODE = 1 for improved stability with output capacitor ESR
+      < 5 ohm (lower DC gain). Default (cleared) optimizes accuracy with
+      ESR < 1 ohm. (datasheet §4.15).
+
+  nuvoton,skip-init-calibration:
+    type: boolean
+    description: |
+      By default the driver runs an internal-offset calibration (CALMOD = 0)
+      at the end of init (datasheet §1.12 / §4.3). Set this to skip it (e.g.
+      if you'll trigger a more thorough calibration from the application).
+
+  nuvoton,auto-sleep:
+    type: boolean
+    description: |
+      When set, the driver powers the chip down (PUA = PUD = 0) after each
+      capture (read_average / capture_async) and powers it back up + re-runs
+      internal-offset calibration before the next one. Trades a few tens of
+      ms of wake latency per capture for ~2.6 mA of average current savings.
+      Per-instance override of the global CONFIG_NAU7802_AUTO_SLEEP default.

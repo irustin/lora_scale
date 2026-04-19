@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: nau7802
+build:
+  cmake: .
+  kconfig: Kconfig
+  settings:
+    dts_root: .

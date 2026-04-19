@@ -17,6 +17,69 @@
  */
 
 #include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/i2c/i2c.h>
+
+/*
+ * Load-cell ADC on the SECOND I2C controller.
+ *
+ * I2C0 (GPIO17/18) is dedicated to the on-board SSD1306 OLED and is NOT
+ * exposed on the J2/J3 dev-kit headers (per HTIT-WB32LA_V3 datasheet §2.2).
+ * To wire the NAU7802 to header pins we bring up i2c1 on:
+ *
+ *   J3 pin 13  GPIO2   -> NAU7802 SDA
+ *   J3 pin 15  GPIO4   -> NAU7802 SCL
+ *   J3 pin 2/3 3V3     -> NAU7802 VIN
+ *   J3 pin 1   GND     -> NAU7802 GND
+ *
+ * Both pins are otherwise unused (ADC1_CH1 / ADC1_CH3 / TOUCH2 / TOUCH4 — none
+ * of which the application currently consumes). The NAU7802's I2C address
+ * (0x2A) doesn't collide with anything else.
+ *
+ * All chip-init values default to "typical bridge / load cell" settings
+ * (gain x128, 80 SPS, internal LDO at 3.3 V, channel 1, internal RC clock,
+ * calibrate-on-init enabled). Override via nuvoton,* properties documented in
+ *   modules/nau7802/dts/bindings/adc/nuvoton,nau7802.yaml
+ * which mirror the registers in datasheets/NAU7802_DataSheet_EN_Rev2.6.pdf.
+ */
+&pinctrl {
+	i2c1_default: i2c1_default {
+		group1 {
+			pinmux = <I2C1_SDA_GPIO2>, <I2C1_SCL_GPIO4>;
+			drive-open-drain;
+			bias-pull-up; /* SoC weak pull-ups (~45k) — see clock-frequency note */
+		};
+	};
+};
+
+/*
+ * Standard-mode (100 kHz) is forgiving enough to work with just the SoC's
+ * weak internal pull-ups (~45k). Bump back to I2C_BITRATE_FAST (400 kHz)
+ * once external 4.7k pull-ups are confirmed on SDA and SCL.
+ */
+&i2c1 {
+	status = "okay";
+	clock-frequency = <I2C_BITRATE_FAST>;
+	pinctrl-0 = <&i2c1_default>;
+	pinctrl-names = "default";
+
+	nau7802: nau7802@2a {
+		compatible = "nuvoton,nau7802";
+		reg = <0x2a>;
+
+		/* Defaults shown explicitly for clarity; remove to inherit. */
+		nuvoton,gain = <128>;
+		nuvoton,sample-rate-sps = <80>;
+		nuvoton,channel = <1>;
+		nuvoton,avdd-source = "internal";
+		nuvoton,ldo-microvolt = <3300000>;
+		nuvoton,clock-source = "internal-rc";
+
+		/* Wire NAU7802 INT/DRDY for interrupt-driven reads. Uncomment
+		 * after picking a free header GPIO (e.g. J3 pin 16 = GPIO5):
+		 * drdy-gpios = <&gpio0 5 GPIO_ACTIVE_HIGH>;
+		 */
+	};
+};
 
 &adc0 {
 	status = "okay";

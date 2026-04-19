@@ -4,3 +4,8 @@ file = west.yml
 
 [zephyr]
 base = build/ext/zephyr
+
+[build]
+board = heltec_wifi_lora32_v3/esp32s3/procpu
+dir-fmt = build/{app}
+

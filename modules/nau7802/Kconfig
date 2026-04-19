@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config NAU7802
+	bool "Nuvoton NAU7802 load-cell ADC (I2C)"
+	default y
+	depends on DT_HAS_NUVOTON_NAU7802_ENABLED
+	select I2C
+	select GPIO
+	help
+	  24-bit ADC driver for NAU7802. Optional drdy-gpios in devicetree
+	  selects GPIO interrupt wait instead of polling PU_CTRL.CR.
+
+if NAU7802
+
+module = NAU7802
+module-str = nau7802
+source "subsys/logging/Kconfig.template.log_config"
+
+config NAU7802_INIT_PRIORITY
+	int "Driver init priority (POST_KERNEL)"
+	default 90
+	range 0 99
+	help
+	  Must run after the I2C controller initializes (typically priority 50).
+	  Use a single numeric value so the linker can place the init entry
+	  (expressions such as CONFIG_I2C_INIT_PRIORITY + 1 are not valid here).
+
+config NAU7802_CONVERSION_TIMEOUT_MS
+	int "Conversion wait timeout (milliseconds)"
+	default 500
+	range 10 10000
+	help
+	  Maximum time to wait for DRDY GPIO or PU_CTRL.CR after starting
+	  a conversion.
+
+config NAU7802_CALIBRATION_TIMEOUT_MS
+	int "Calibration wait timeout (milliseconds)"
+	default 1000
+	range 50 10000
+	help
+	  Maximum time to wait for CTRL2.CALS to clear after triggering an
+	  AFE calibration cycle (datasheet §1.12).
+
+config NAU7802_AUTO_SLEEP
+	bool "Power down chip between captures (auto-sleep)"
+	default n
+	help
+	  When enabled, the driver powers the NAU7802 down (PUA = PUD = 0)
+	  after each capture (read_average / capture_async) and powers it
+	  back up + recalibrates before the next one. Saves the chip's
+	  ~2.6 mA active current at the cost of some wake latency
+	  (typically tens of milliseconds, dominated by the cal cycle).
+
+	  This is the default for instances that do not set the
+	  `nuvoton,auto-sleep` DT property explicitly.
+
+config NAU7802_SHELL
+	bool "NAU7802 shell command"
+	default y
+	depends on SHELL
+	help
+	  Adds a "nau7802" subcommand tree that lets you inspect/modify the
+	  chip configuration, dump registers, run calibration, and read
+	  conversions from the Zephyr shell.
+
+endif # NAU7802
