@@ -1,0 +1,58 @@
+# lora_scale
+
+Zephyr application for the **Heltec WiFi LoRa 32 V3** (`heltec_wifi_lora32_v3/esp32s3/procpu`): load cell (NAU7802), SSD1306 OLED + button UI, battery sense on ADC1, optional LoRaWAN uplinks, and NVS-backed configuration.
+
+## Prerequisites
+
+- **Zephyr SDK** 1.0 or newer ([sdk-ng releases](https://github.com/zephyrproject-rtos/sdk-ng/releases)). Install and ensure `cmake` / toolchain are on `PATH` as described in the [Zephyr Getting Started Guide](https://docs.zephyrproject.org/latest/develop/getting_started/index.html).
+- **Python** 3.10+.
+- **Git**.
+
+## Workspace layout
+
+This repository includes a west manifest (`west.yml`) and supports an in-tree
+workspace under `build/`.
+
+Recommended layout:
+
+### Initial setup (from this repo root)
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+west update
+pip install -r build/zephyr/scripts/requirements.txt
+```
+
+For each new shell session:
+
+```bash
+source .venv/bin/activate
+export ZEPHYR_BASE="$PWD/build/zephyr"
+source build/zephyr/zephyr-env.sh
+```
+
+## Build
+
+From the **repo root**:
+
+```bash
+west build -d build -b heltec_wifi_lora32_v3/esp32s3/procpu app
+```
+
+Notes:
+
+- `build/` is both the west workspace root and build output path in this flow.
+
+Incremental rebuild:
+
+```bash
+west build -d build
+```
+
+## Flash
+
+```bash
+west flash -d build
+```

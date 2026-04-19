@@ -2,4 +2,67 @@
 
 mainmenu "LoRa scale node"
 
+menu "Scale node behavior"
+
+config SCALE_SENSOR_PERIOD_MS
+	int "Weight sample period (ms)"
+	default 10000
+	help
+	  How often the load-cell is sampled. Each successful sample also
+	  triggers an LoRaWAN uplink (if joined).
+
+config SCALE_DISPLAY_TIMEOUT_MS
+	int "OLED display timeout when active (ms)"
+	default 15000
+	help
+	  Time of no button activity after which the OLED is blanked and the UI
+	  returns to the idle (display-off) state. Calibration screens ignore
+	  this timeout.
+
+config SCALE_LONG_PRESS_MS
+	int "Button long-press threshold (ms)"
+	default 4000
+	help
+	  Held-button duration that triggers calibration entry from a status
+	  page (or cancels calibration from a calibration screen).
+
+config SCALE_BUTTON_POLL_MS
+	int "UI / button poll period (ms)"
+	default 20
+
+config SCALE_CAL_SAMPLES
+	int "Number of NAU7802 samples averaged per calibration point"
+	default 10
+	range 1 64
+
+config SCALE_CAL_FULL_GRAMS
+	int "Default full-scale calibration weight (grams)"
+	default 3600
+
+config SCALE_HEARTBEAT_LED
+	bool "Heartbeat LED on each load-cell sample"
+	default y
+	help
+	  Pulse the board white LED (GPIO35) for a short time each time the
+	  load-cell would be sampled (same period as SCALE_SENSOR_PERIOD_MS
+	  and in sync with the first sample at boot). Keeps the LED off
+	  between pulses to save power.
+
+config SCALE_HEARTBEAT_LED_PULSE_MS
+	int "Heartbeat LED pulse duration (ms)"
+	depends on SCALE_HEARTBEAT_LED
+	default 100
+	range 1 10000
+
+config SCALE_HEARTBEAT_LED_DUTY_PERCENT
+	int "LED brightness during pulse (0-100)"
+	depends on SCALE_HEARTBEAT_LED
+	default 100
+	range 1 100
+	help
+	  100 uses the GPIO LED driver (full on, no PWM between pulses). Below
+	  100 uses the PWM LED path for dimming during the pulse only.
+
+endmenu
+
 source "Kconfig.zephyr"

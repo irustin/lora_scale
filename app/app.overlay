@@ -1,0 +1,50 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Heltec V3 board overlay.
+ *
+ * The on-board battery sense pin is GPIO1, which on ESP32-S3 is hardware
+ * ADC1 channel 0. In Zephyr's DTS the labels are off by one: `&adc0` is the
+ * node with `unit = <1>` (i.e. the physical ADC1 / GPIO1..GPIO10), while
+ * `&adc1` is `unit = <2>` (physical ADC2 / GPIO11..GPIO20).
+ *
+ * The board DTS unfortunately wires `vbatt` to `<&adc1 0>` (= ADC2 ch0,
+ * which is GPIO11, not the battery pin). On ESP32-S3 ADC2 also can't be used
+ * in regular oneshot mode, so the driver returns -ENOTSUP at channel setup.
+ *
+ * Fix it here: enable ADC1, declare its channel 0, disable ADC2, and
+ * re-point `vbatt` at ADC1 ch0.
+ */
+
+#include <zephyr/dt-bindings/adc/adc.h>
+
+&adc0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@0 {
+		reg = <0>;
+		/* 12 dB attenuation: 0..~2450 mV at the ADC pin (divider output
+		 * for a 4.2 V battery is ~857 mV, well within range). */
+		zephyr,gain = "ADC_GAIN_1_4";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+};
+
+&adc1 {
+	status = "disabled";
+};
+
+/ {
+	/delete-node/ vbatt;
+
+	vbatt {
+		compatible = "voltage-divider";
+		io-channels = <&adc0 0>;
+		output-ohms = <100000>;
+		full-ohms = <(100000 + 390000)>;
+	};
+};

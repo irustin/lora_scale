@@ -1,24 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
-#
-# West manifest for this application. Workspace root is the parent of this
-# repository when you run `west init -l lora_scale` from that parent.
-#
-#   cd ~/dev
-#   west init -l lora_scale
-#   west update
-#   pip install -r lora_scale/requirements.txt
-#   pip install -r zephyr/scripts/requirements.txt
-#   export PATH="$PWD/lora_scale/.venv/bin:$PATH"
-#   source zephyr/zephyr-env.sh
-#
-# Zephyr 4.4+ requires Zephyr SDK 1.0 or newer (see https://github.com/zephyrproject-rtos/sdk-ng/releases).
-#
-#   west build -b heltec_wifi_lora32_v3/esp32s3/procpu lora_scale/app
-
 manifest:
-  self:
-    path: .
-
   remotes:
     - name: zephyrproject-rtos
       url-base: https://github.com/zephyrproject-rtos
@@ -27,4 +7,11 @@ manifest:
     - name: zephyr
       remote: zephyrproject-rtos
       revision: v4.4.0
-      import: true
+      path: zephyr
+      # Shallow clone (requires branch or tag revision; v4.4.0 is a tag).
+      clone-depth: 1
+      # Pull in zephyr's own manifest projects, but place them all under
+      # build/ alongside zephyr/ instead of the workspace topdir (the repo
+      # root). This is what keeps `modules/`, `tools/`, etc. out of the root.
+      import:
+        path-prefix: build/ext
