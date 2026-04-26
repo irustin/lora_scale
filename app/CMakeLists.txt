@@ -16,6 +16,7 @@ target_sources(app PRIVATE
 	src/battery.c
 	src/ui.c
 	src/heartbeat_led.c
+	src/sleep.c
 )
 
 # main.c needs LoRaMac.h to query MIB_NETWORK_ACTIVATION after lorawan_start()

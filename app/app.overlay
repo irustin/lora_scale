@@ -147,6 +147,20 @@
 	clock-frequency = <DT_FREQ_M(160)>;
 };
 
+/*
+ * Defer the SSD1306 auto-init to ui_init(). On a deep-sleep timer wake we
+ * hold the Vext rail (GPIO36) off through boot so the OLED panel stays
+ * dark and we skip ui_init entirely. Without this flag the upstream driver
+ * still runs its POST_KERNEL init, tries to send the SSD1306_SET_DISPLAY_OFF
+ * command over I2C with the chip unpowered, and logs
+ * `Failed to suspend: -116` / `Failed to initialize device!` every cycle.
+ * Deferring makes those paths only execute when ui.c explicitly calls
+ * device_init(), which is the non-timer wake path where Vext is already on.
+ */
+&ssd1306_128x64 {
+	zephyr,deferred-init;
+};
+
 / {
 	/delete-node/ vbatt;
 

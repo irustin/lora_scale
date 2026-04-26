@@ -47,6 +47,9 @@
 #include "lw_keys.h"
 #include "node_id.h"
 #include "nvs_store.h"
+#if defined(CONFIG_SCALE_DEEP_SLEEP)
+#include "sleep.h"
+#endif
 #include "ui.h"
 
 LOG_MODULE_REGISTER(lora_scale, LOG_LEVEL_INF);
@@ -181,9 +184,27 @@ static int apply_us915_subband(uint8_t sb)
 }
 #endif
 
-/* Background thread: bring up LoRaWAN and OTAA-join, retrying on failure. */
+/* Background thread: bring up LoRaWAN, OTAA-join (or restore from NVM), and
+ * then service uplink requests posted by the main / UI loop. Keeping the
+ * blocking lorawan_send() off the main thread is what makes the button stay
+ * snappy -- a single uplink at DR_0 holds the radio for TX + RX1 + RX2 for
+ * several seconds, which would otherwise freeze ui_tick() for that long. */
 static K_THREAD_STACK_DEFINE(lw_stack, 4096);
 static struct k_thread lw_thread;
+static K_SEM_DEFINE(uplink_req, 0, 1);
+
+static void lw_send_uplink(void);
+
+static void lw_request_uplink(void)
+{
+	/* One pending request max. k_sem_give on a full binary semaphore is
+	 * a no-op, which is exactly the coalescing behaviour we want: if the
+	 * radio is still busy servicing the previous uplink when the next
+	 * sample period ticks, we drop the new request rather than queueing
+	 * it (samples are quasi-continuous anyway; the value will be captured
+	 * by the uplink-worker when it actually runs). */
+	k_sem_give(&uplink_req);
+}
 
 static void lw_thread_fn(void *a, void *b, void *c)
 {
@@ -251,7 +272,7 @@ static void lw_thread_fn(void *a, void *b, void *c)
 			g.lw_joined = true;
 			k_mutex_unlock(&g.lock);
 			publish_status();
-			return;
+			goto uplink_loop;
 		}
 	}
 
@@ -318,12 +339,23 @@ static void lw_thread_fn(void *a, void *b, void *c)
 			g.lw_joined = true;
 			k_mutex_unlock(&g.lock);
 			publish_status();
-			return;
+			break;
 		}
 
 		LOG_WRN("LoRaWAN join failed: %d (DevNonce=%u), retry in 60s",
 			rc, (unsigned int)nonce);
 		k_sleep(K_SECONDS(60));
+	}
+
+uplink_loop:
+	/* Uplink worker: block on a request semaphore, then service one
+	 * lorawan_send() at a time. This is the only thread that should call
+	 * lorawan_send() when the UI / active loop is running; the timer-wake
+	 * path in main() still calls lw_send_uplink() directly, but only
+	 * before the active loop starts so there is no concurrent sender. */
+	for (;;) {
+		(void)k_sem_take(&uplink_req, K_FOREVER);
+		lw_send_uplink();
 	}
 }
 
@@ -513,8 +545,38 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_node_id,
 );
 SHELL_CMD_REGISTER(node_id, &sub_node_id, "Node identity", NULL);
 
+#if defined(CONFIG_SCALE_DEEP_SLEEP)
+static int cmd_scale_sleep(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc < 2) {
+		shell_print(sh, "deep_sleep=%s",
+			    scale_sleep_is_enabled() ? "on" : "off");
+		return 0;
+	}
+
+	if (strcmp(argv[1], "on") == 0) {
+		scale_sleep_set_enabled(true);
+	} else if (strcmp(argv[1], "off") == 0) {
+		scale_sleep_set_enabled(false);
+		shell_print(sh, "deep sleep disabled (reboot / power-cycle re-enables)");
+	} else {
+		shell_error(sh, "usage: scale sleep [on|off]");
+		return -EINVAL;
+	}
+
+	shell_print(sh, "deep_sleep=%s",
+		    scale_sleep_is_enabled() ? "on" : "off");
+	return 0;
+}
+#endif /* CONFIG_SCALE_DEEP_SLEEP */
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_scale,
 	SHELL_CMD(status, NULL, "Show latest sample, cal, battery, LoRaWAN", cmd_scale_status),
+#if defined(CONFIG_SCALE_DEEP_SLEEP)
+	SHELL_CMD(sleep, NULL,
+		  "Toggle deep sleep (on|off; runtime-only, resets on boot)",
+		  cmd_scale_sleep),
+#endif
 	SHELL_SUBCMD_SET_END
 );
 SHELL_CMD_REGISTER(scale, &sub_scale, "Scale node debug commands", NULL);
@@ -553,12 +615,27 @@ int main(void)
 		LOG_WRN("NAU7802 not ready (driver init failed or missing); continuing");
 	}
 
-	rc = ui_init(ui_sampler);
-	if (rc != 0) {
-		LOG_WRN("UI init failed: %d (display/button disabled)", rc);
+#if defined(CONFIG_SCALE_DEEP_SLEEP)
+	const enum scale_wake_cause wake = scale_sleep_wake_cause();
+	const bool skip_ui = (wake == SCALE_WAKE_TIMER);
+#else
+	const bool skip_ui = false;
+#endif
+
+	if (!skip_ui) {
+		/* Vext hold (if any) was released by the PRE_KERNEL_2 hook in
+		 * sleep.c before pd_gpio re-asserted the rail, so the OLED has
+		 * VCC by now and the deferred SSD1306 init inside ui_init()
+		 * will succeed. */
+		rc = ui_init(ui_sampler);
+		if (rc != 0) {
+			LOG_WRN("UI init failed: %d (display/button disabled)", rc);
+		}
 	}
 
-	/* LoRaWAN brings itself up + joins from a dedicated thread. */
+	/* LoRaWAN brings itself up + joins (or restores from NVM) in a
+	 * dedicated thread so the UI/shell remain responsive. On a timer wake
+	 * the join is immediate (NVM session restore). */
 	(void)k_thread_create(&lw_thread, lw_stack, K_THREAD_STACK_SIZEOF(lw_stack),
 			      lw_thread_fn, NULL, NULL, NULL,
 			      5, 0, K_NO_WAIT);
@@ -569,6 +646,90 @@ int main(void)
 	heartbeat_led_pulse();
 	sample_load_cell();
 
+#if defined(CONFIG_SCALE_DEEP_SLEEP)
+	/* Bootstrap guard: don't start the deep-sleep cadence until the user
+	 * has provisioned LoRaWAN credentials via the shell -- otherwise every
+	 * wake would just fail to join and sleep again, making the shell
+	 * effectively unreachable. */
+	const bool can_sleep = lw_keys_have_credentials();
+
+	if (!can_sleep) {
+		LOG_WRN("No LoRaWAN credentials; deep-sleep disabled until "
+			"`lw dev_eui`/`lw app_key` are set and saved.");
+	}
+
+	/* Timer wake: the only reason we booted is to push an uplink and go
+	 * back to sleep. Block here (no UI running anyway) until the session
+	 * is restored from NVM (usually <1 s) or we hit the backstop timeout,
+	 * then send one uplink and sleep. */
+	if (can_sleep && wake == SCALE_WAKE_TIMER) {
+		for (int i = 0; i < 300; i++) {
+			bool joined;
+
+			k_mutex_lock(&g.lock, K_FOREVER);
+			joined = g.lw_joined;
+			k_mutex_unlock(&g.lock);
+			if (joined) {
+				break;
+			}
+			k_msleep(100);
+		}
+
+		bool joined;
+
+		k_mutex_lock(&g.lock, K_FOREVER);
+		joined = g.lw_joined;
+		k_mutex_unlock(&g.lock);
+		if (joined) {
+			lw_send_uplink();
+		} else {
+			LOG_WRN("LoRaWAN not joined within boot window; skipping uplink");
+		}
+
+		scale_sleep_deep();
+	}
+
+	/* Non-timer wake (RESET or BUTTON): fall through to the active UI
+	 * loop immediately so button presses register within one tick. The
+	 * lw thread will restore the session in the background; the active
+	 * loop's periodic lw_send_uplink() already no-ops until lw_joined. */
+
+	/* Power-on / button / reset: give the user a UI window. Each button
+	 * press bumps ui.last_activity_ms and resets the timeout. */
+	LOG_INF("Active UI window: %d ms (press button to extend)",
+		CONFIG_SCALE_DEEP_SLEEP_ACTIVE_WINDOW_MS);
+
+	uint32_t last_sample_ms = k_uptime_get_32();
+	uint32_t last_batt_ms = k_uptime_get_32();
+
+	for (;;) {
+		uint32_t t = k_uptime_get_32();
+
+		ui_tick();
+
+		if (!ui_in_calibration()) {
+			if ((t - last_sample_ms) >= (uint32_t)CONFIG_SCALE_SENSOR_PERIOD_MS) {
+				last_sample_ms = t;
+				heartbeat_led_pulse();
+				sample_load_cell();
+				/* Hand off to lw_thread -- don't block the UI. */
+				lw_request_uplink();
+			}
+			if ((t - last_batt_ms) >= BATT_REFRESH_MS) {
+				last_batt_ms = t;
+				sample_battery();
+			}
+
+			if (can_sleep && scale_sleep_is_enabled() &&
+			    (t - ui_last_activity_ms()) >=
+			    (uint32_t)CONFIG_SCALE_DEEP_SLEEP_ACTIVE_WINDOW_MS) {
+				scale_sleep_deep();
+			}
+		}
+
+		k_msleep(CONFIG_SCALE_BUTTON_POLL_MS);
+	}
+#else
 	uint32_t last_sample_ms = k_uptime_get_32();
 	uint32_t last_batt_ms = k_uptime_get_32();
 
@@ -584,7 +745,8 @@ int main(void)
 				last_sample_ms = t;
 				heartbeat_led_pulse();
 				sample_load_cell();
-				lw_send_uplink();
+				/* Hand off to lw_thread -- don't block the UI. */
+				lw_request_uplink();
 			}
 			if ((t - last_batt_ms) >= BATT_REFRESH_MS) {
 				last_batt_ms = t;
@@ -594,6 +756,7 @@ int main(void)
 
 		k_msleep(CONFIG_SCALE_BUTTON_POLL_MS);
 	}
+#endif
 
 	return 0;
 }

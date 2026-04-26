@@ -56,3 +56,7 @@ void ui_tick(void);
 
 /** True if the UI is currently in any calibration screen. */
 bool ui_in_calibration(void);
+
+/** k_uptime_get_32() timestamp of the last UI activity (button press or
+ *  state change). Main uses this to decide when to return to deep sleep. */
+uint32_t ui_last_activity_ms(void);

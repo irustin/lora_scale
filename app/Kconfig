@@ -63,6 +63,42 @@ config SCALE_HEARTBEAT_LED_DUTY_PERCENT
 	  100 uses the GPIO LED driver (full on, no PWM between pulses). Below
 	  100 uses the PWM LED path for dimming during the pulse only.
 
+config SCALE_DEEP_SLEEP
+	bool "Deep-sleep between uplinks"
+	default y
+	help
+	  After each uplink, power down the NAU7802, turn off Vext (OLED VCC),
+	  and enter ESP32-S3 deep sleep. Wake on RTC timer every
+	  SCALE_DEEP_SLEEP_PERIOD_SEC seconds, or on USER button press (GPIO0)
+	  for an interactive window (OLED + shell) for
+	  SCALE_DEEP_SLEEP_ACTIVE_WINDOW_MS ms before going back to sleep.
+
+	  Requires CONFIG_LORAWAN_NVM_SETTINGS=y so the session survives the
+	  cold boot on every RTC wake and we don't burn DevNonces / OTAA time
+	  on each uplink. See main.c session-restore path.
+
+config SCALE_DEEP_SLEEP_PERIOD_SEC
+	int "Deep-sleep RTC wakeup period (seconds)"
+	depends on SCALE_DEEP_SLEEP
+	default 15
+	range 5 86400
+	help
+	  Time the ESP32-S3 stays in deep sleep between uplink cycles. Total
+	  uplink cadence is period + wake-to-send time (~1.5-3 s depending on
+	  datarate). US915 has no duty-cycle cap, but keep an eye on your
+	  gateway's fair-access policy when going below ~30 s.
+
+config SCALE_DEEP_SLEEP_ACTIVE_WINDOW_MS
+	int "Active UI window after button wake (ms)"
+	depends on SCALE_DEEP_SLEEP
+	default 30000
+	range 1000 600000
+	help
+	  When the USER button wakes the device from deep sleep, keep the OLED
+	  lit and run the UI / shell for this long before returning to deep
+	  sleep. Each button press resets the timer. Long-press calibration
+	  can override this per-screen.
+
 endmenu
 
 source "Kconfig.zephyr"

@@ -50,8 +50,15 @@ static int oled_hw_init_once(void)
 		return 0;
 	}
 
+	/* SSD1306 is marked zephyr,deferred-init in app.overlay so its
+	 * POST_KERNEL init does not try to talk to the chip when Vext is
+	 * held off on deep-sleep timer wakes. Kick it off now that we know
+	 * the UI actually wants the display and Vext is powered. */
 	if (!device_is_ready(oled)) {
-		return -ENODEV;
+		rc = device_init(oled);
+		if (rc != 0) {
+			return rc;
+		}
 	}
 
 	rc = display_set_pixel_format(oled, PIXEL_FORMAT_MONO10);
@@ -518,6 +525,11 @@ void ui_set_status(const struct ui_status *s)
 bool ui_in_calibration(void)
 {
 	return ui.state == S_CAL_ZERO || ui.state == S_CAL_FULL || ui.state == S_CAL_DONE;
+}
+
+uint32_t ui_last_activity_ms(void)
+{
+	return ui.last_activity_ms;
 }
 
 void ui_tick(void)
