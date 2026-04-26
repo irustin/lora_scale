@@ -1,6 +1,13 @@
 # lora_scale
 
-Zephyr application for the **Heltec WiFi LoRa 32 V3** (`heltec_wifi_lora32_v3/esp32s3/procpu`): load cell (NAU7802), SSD1306 OLED + button UI, battery sense on ADC1, optional LoRaWAN uplinks, and NVS-backed configuration.
+Zephyr firmware for a small, battery-friendly LoRaWAN scale built on the Heltec WiFi LoRa 32 V3. It samples a 4-wire strain-gauge load cell through a NAU7802 24-bit ADC, shows live readings and status on the board's OLED, and uplinks calibrated mass plus battery voltage to a LoRaWAN network server (tested against ChirpStack on US915).
+
+## Hardware
+
+- **Heltec WiFi LoRa 32 V3** — ESP32-S3 + SX1262 LoRa radio, with the on-board SSD1306 OLED and user button used for the UI. Target: `heltec_wifi_lora32_v3/esp32s3/procpu`.
+- **NAU7802** — 24-bit bridge ADC over I2C, reads the load cell.
+- **Load cell** — any 4-wire strain-gauge bridge; developed against a single-point 10 kg beam.
+- **Battery (optional)** — single-cell LiPo on the board's JST; pack voltage is monitored on ADC1 and reported in shell + uplinks.
 
 ## Prerequisites
 
@@ -199,3 +206,6 @@ you manage the server as code). After joining, the decoded uplink looks like:
   rebuild + flash. The per-uplink SX126x SPI trace (~50 lines every 10 s)
   goes away.
 
+## License
+
+MIT — see [`LICENSE`](LICENSE).
