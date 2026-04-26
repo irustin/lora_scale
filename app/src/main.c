@@ -29,6 +29,14 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/lorawan/lorawan.h>
 #include <zephyr/shell/shell.h>
+
+/* The Zephyr lorawan subsys hides the LoRaMac-node MIB behind lorawan_*()
+ * helpers, but there is no public "am I already joined?" accessor. When
+ * CONFIG_LORAWAN_NVM_SETTINGS=y, lorawan_start() transparently restores the
+ * full MAC context (session keys, FCnts, channel state) from flash, so we
+ * need to query MIB_NETWORK_ACTIVATION directly to tell whether a prior
+ * session survived reboot and we can skip the OTAA-join. */
+#include <LoRaMac.h>
 #include <zephyr/shell/shell_string_conv.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
@@ -228,6 +236,47 @@ static void lw_thread_fn(void *a, void *b, void *c)
 	lorawan_register_downlink_callback(&dl_cb);
 	lorawan_register_dr_changed_callback(dr_changed_callback);
 	lorawan_enable_adr(true);
+
+	/* If lorawan_start() restored a joined session from settings-NVM, skip
+	 * the OTAA handshake entirely and pick up with persisted FCnts. This is
+	 * what lets us cold-boot out of deep sleep without burning a DevNonce. */
+	{
+		MibRequestConfirm_t mib_req = { .Type = MIB_NETWORK_ACTIVATION };
+		LoRaMacStatus_t mib_status = LoRaMacMibGetRequestConfirm(&mib_req);
+
+		if (mib_status == LORAMAC_STATUS_OK &&
+		    mib_req.Param.NetworkActivation != ACTIVATION_TYPE_NONE) {
+			LOG_INF("LoRaWAN: session restored from NVM, skipping OTAA-join");
+			k_mutex_lock(&g.lock, K_FOREVER);
+			g.lw_joined = true;
+			k_mutex_unlock(&g.lock);
+			publish_status();
+			return;
+		}
+	}
+
+	/* One-shot migration from the legacy (NVM_NONE era) monotonic DevNonce
+	 * counter kept in our own NVS to loramac-node's NVM_SETTINGS-backed
+	 * crypto context. Without this seed the MAC would start DevNonce=0 on a
+	 * freshly flashed device whose join-server already remembers every
+	 * nonce we burned pre-migration, and ChirpStack would silently drop
+	 * join requests until the internal counter climbed past the last value
+	 * -- i.e. ~31 × 60s of retries. We bump loramac-node's counter to
+	 * (legacy + 1) so the very next join uses a fresh nonce. */
+	{
+		uint16_t legacy_nonce = lw_keys_peek_dev_nonce();
+		MibRequestConfirm_t ctx_req = { .Type = MIB_NVM_CTXS };
+
+		if (legacy_nonce > 0U &&
+		    LoRaMacMibGetRequestConfirm(&ctx_req) == LORAMAC_STATUS_OK &&
+		    ctx_req.Param.Contexts->Crypto.DevNonce < legacy_nonce) {
+			LOG_INF("Seeding loramac-node DevNonce from legacy NVS: %u -> %u",
+				(unsigned int)ctx_req.Param.Contexts->Crypto.DevNonce,
+				(unsigned int)legacy_nonce);
+			ctx_req.Param.Contexts->Crypto.DevNonce = legacy_nonce;
+			(void)LoRaMacMibSetRequestConfirm(&ctx_req);
+		}
+	}
 
 	/* OTAA-join loop.
 	 *

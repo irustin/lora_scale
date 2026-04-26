@@ -18,6 +18,7 @@
 
 #include <zephyr/dt-bindings/adc/adc.h>
 #include <zephyr/dt-bindings/i2c/i2c.h>
+#include <zephyr/dt-bindings/dt-util.h>
 
 /*
  * Load-cell ADC on the SECOND I2C controller.
@@ -99,6 +100,51 @@
 
 &adc1 {
 	status = "disabled";
+};
+
+/*
+ * Split the 192 KB `storage` partition into two pieces:
+ *   - storage          (0x7b0000 + 64 KB) — raw NVS used by src/nvs_store.c
+ *     for node_id, calibration, LoRaWAN keys, etc.
+ *   - lorawan_storage  (0x7c0000 + 128 KB) — Zephyr `settings` backend for
+ *     CONFIG_LORAWAN_NVM_SETTINGS. The LoRaMac-node stack auto-persists
+ *     Crypto (DevNonce, session keys, JoinNonce), MacGroup1/2, SecureElement,
+ *     RegionGroup1/2 and ClassB here via its NvmDataChange callback, so
+ *     FCntUp/Down, channel state and session keys all survive across reboots.
+ *     That's required to cold-boot out of deep sleep without re-OTAA-joining.
+ */
+&flash0 {
+	partitions {
+		/delete-node/ partition@7b0000;
+
+		storage_partition: partition@7b0000 {
+			label = "storage";
+			reg = <0x7b0000 0x10000>;
+		};
+
+		lorawan_storage_partition: partition@7c0000 {
+			label = "lorawan_storage";
+			reg = <0x7c0000 0x20000>;
+		};
+	};
+};
+
+/ {
+	chosen {
+		zephyr,settings-partition = &lorawan_storage_partition;
+	};
+};
+
+/*
+ * Drop the procpu from 240 MHz to 160 MHz. Saves ~8-10 mA of idle current.
+ * The ESP32-S3 HAL supports 80/160/240 MHz (PLL_480M / {6,3,2}), but the
+ * upstream Zephyr module only lists defaults for 96/120/160/240 in
+ * ESP_DEFAULT_CPU_FREQ_MHZ, so 80 MHz won't build without a Kconfig patch.
+ * 160 is the next-best supported step. The Kconfig symbol is derived from
+ * this DT property and cannot be set in prj.conf directly.
+ */
+&cpu0 {
+	clock-frequency = <DT_FREQ_M(160)>;
 };
 
 / {
