@@ -22,6 +22,7 @@
 #define NVS_KEY_LW_JOIN_EUI	6U	/* 8 bytes  */
 #define NVS_KEY_LW_APP_KEY	7U	/* 16 bytes */
 #define NVS_KEY_LW_SUBBAND	8U	/* uint8_t US915 sub-band (0=all, 1..8) */
+#define NVS_KEY_LW_DEV_NONCE	9U	/* uint16_t last DevNonce used for OTAA */
 
 /** Mount the shared NVS instance. Safe to call multiple times. */
 int nvs_store_init(void);

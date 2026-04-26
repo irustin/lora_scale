@@ -20,6 +20,7 @@ LOG_MODULE_REGISTER(lw_keys, LOG_LEVEL_INF);
 static struct k_mutex lock;
 static struct lw_keys cur;
 static bool ready;
+static uint16_t dev_nonce; /* last nonce issued; 0 means "never used yet" */
 
 static bool buf_all_zero(const uint8_t *p, size_t n)
 {
@@ -52,9 +53,20 @@ int lw_keys_init(void)
 		cur.subband = 0U;
 	}
 
+	{
+		uint16_t nonce = 0U;
+		if (nvs_store_read(NVS_KEY_LW_DEV_NONCE, &nonce, sizeof(nonce))
+		    == (ssize_t)sizeof(nonce)) {
+			dev_nonce = nonce;
+		} else {
+			dev_nonce = 0U;
+		}
+	}
+
 	ready = true;
-	LOG_INF("lw_keys: have_credentials=%d subband=%u",
-		lw_keys_have_credentials() ? 1 : 0, cur.subband);
+	LOG_INF("lw_keys: have_credentials=%d subband=%u dev_nonce=%u",
+		lw_keys_have_credentials() ? 1 : 0, cur.subband,
+		(unsigned int)dev_nonce);
 	return 0;
 }
 
@@ -142,6 +154,59 @@ int lw_keys_set_subband(uint8_t subband)
 	return rc;
 }
 
+int lw_keys_next_dev_nonce(uint16_t *out)
+{
+	int rc;
+	uint16_t next;
+
+	if (!ready || out == NULL) {
+		return -ENODEV;
+	}
+
+	k_mutex_lock(&lock, K_FOREVER);
+	next = (uint16_t)(dev_nonce + 1U);
+	if (next == 0U) {
+		/* Wrapping past 0xFFFF; 0 is a legal nonce per spec but some
+		 * servers treat it specially, so skip it. */
+		next = 1U;
+	}
+	rc = nvs_store_write(NVS_KEY_LW_DEV_NONCE, &next, sizeof(next));
+	if (rc == 0) {
+		dev_nonce = next;
+		*out = next;
+	}
+	k_mutex_unlock(&lock);
+	return rc;
+}
+
+uint16_t lw_keys_peek_dev_nonce(void)
+{
+	uint16_t v;
+
+	k_mutex_lock(&lock, K_FOREVER);
+	v = dev_nonce;
+	k_mutex_unlock(&lock);
+	return v;
+}
+
+int lw_keys_reset_dev_nonce(void)
+{
+	int rc;
+	uint16_t zero = 0U;
+
+	if (!ready) {
+		return -ENODEV;
+	}
+
+	k_mutex_lock(&lock, K_FOREVER);
+	rc = nvs_store_write(NVS_KEY_LW_DEV_NONCE, &zero, sizeof(zero));
+	if (rc == 0) {
+		dev_nonce = 0U;
+	}
+	k_mutex_unlock(&lock);
+	return rc;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Shell                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -208,6 +273,9 @@ static int cmd_lw_show(const struct shell *sh, size_t argc, char **argv)
 	print_hex(sh, "join_eui", k.join_eui, sizeof(k.join_eui));
 	print_hex(sh, "app_key ", k.app_key, sizeof(k.app_key));
 	shell_print(sh, "subband  %u", k.subband);
+	shell_print(sh, "dev_nonce %u (next=%u)",
+		    (unsigned int)lw_keys_peek_dev_nonce(),
+		    (unsigned int)(lw_keys_peek_dev_nonce() + 1U));
 	shell_print(sh, "have_creds=%d", lw_keys_have_credentials() ? 1 : 0);
 	return 0;
 }
@@ -317,12 +385,37 @@ static int cmd_lw_subband(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_lw_nonce_reset(const struct shell *sh, size_t argc, char **argv)
+{
+	int rc;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	rc = lw_keys_reset_dev_nonce();
+	if (rc != 0) {
+		shell_error(sh, "reset failed: %d", rc);
+		return rc;
+	}
+	shell_print(sh, "ok (DevNonce cleared; next join uses 1). "
+		    "Also flush OTAA nonces on the server.");
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_lw_nonce,
+	SHELL_CMD(reset, NULL,
+		  "Reset DevNonce to 0 (next join uses 1)",
+		  cmd_lw_nonce_reset),
+	SHELL_SUBCMD_SET_END
+);
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_lw,
 	SHELL_CMD(show, NULL, "Show LoRaWAN keys/state", cmd_lw_show),
 	SHELL_CMD(dev_eui, NULL, "Set DevEUI (16 hex chars)", cmd_lw_dev_eui),
 	SHELL_CMD(join_eui, NULL, "Set JoinEUI (16 hex chars)", cmd_lw_join_eui),
 	SHELL_CMD(app_key, NULL, "Set AppKey (32 hex chars)", cmd_lw_app_key),
 	SHELL_CMD(subband, NULL, "Set US915 sub-band (0..8)", cmd_lw_subband),
+	SHELL_CMD(nonce, &sub_lw_nonce, "DevNonce commands", NULL),
 	SHELL_SUBCMD_SET_END
 );
 SHELL_CMD_REGISTER(lw, &sub_lw, "LoRaWAN OTAA credentials", NULL);

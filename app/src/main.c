@@ -55,15 +55,24 @@ static const struct device *const nau7802_dev = DEVICE_DT_GET_ONE(nuvoton_nau780
 /* US915 sub-band 1..8 → 16-bit channel mask blocks (LoRaWAN regional spec). */
 #define US915_NB_CH_MASKS 5
 
+/* FPort 2 uplink, version 1 (10 bytes, big-endian).
+ *
+ * Why int16 grams? DR_0 US915 caps the application payload at 11 bytes, which
+ * the cold-boot join and any DR_0 session must fit under. int16 allows
+ * +/-32767 g, ~10x the default full-scale calibration (SCALE_CAL_FULL_GRAMS).
+ * raw_adc is the pre-calibration NAU7802 sample (24-bit signed, carried in
+ * an int32 so the codec can sign-extend without extra knobs). */
 struct __packed scale_uplink {
-	uint8_t  version;
+	uint8_t  version;        /* 0x01 */
 	uint8_t  flags;          /* bit0: cal_valid, bit1: have_sample */
 	int16_t  vbatt_dv_be;    /* 1/10 V; INT16_MIN if unknown */
-	int32_t  grams_be;
+	int16_t  grams_be;       /* clamped to INT16_MIN..INT16_MAX */
+	int32_t  raw_adc_be;     /* NAU7802 24-bit reading, sign-extended */
 };
 
 #define UL_FLAG_CAL_VALID   BIT(0)
 #define UL_FLAG_HAVE_SAMPLE BIT(1)
+#define UL_VERSION          0x01
 
 static const struct device *const lora_dev = DEVICE_DT_GET(DT_ALIAS(lora0));
 
@@ -193,15 +202,13 @@ static void lw_thread_fn(void *a, void *b, void *c)
 		LOG_ERR("lorawan_set_region: %d", rc);
 		return;
 	}
-#endif
 
-	rc = lorawan_start();
-	if (rc != 0) {
-		LOG_ERR("lorawan_start: %d", rc);
-		return;
-	}
-
-#if defined(CONFIG_LORAWAN_REGION_US915)
+	/* Apply the US915 sub-band mask BEFORE lorawan_start(). The LoRaMAC MIB
+	 * rejects MIB_CHANNELS_MASK on some paths once the MAC state machine is
+	 * running, and even when it accepts it the first JoinRequest can still
+	 * be scheduled on a channel outside the sub-band (deterministic PRNG
+	 * channel hop). That was why our very first join attempt after every
+	 * boot timed out while the second always worked. */
 	if (keys.subband != 0U) {
 		rc = apply_us915_subband(keys.subband);
 		if (rc != 0) {
@@ -212,14 +219,37 @@ static void lw_thread_fn(void *a, void *b, void *c)
 	}
 #endif
 
+	rc = lorawan_start();
+	if (rc != 0) {
+		LOG_ERR("lorawan_start: %d", rc);
+		return;
+	}
+
 	lorawan_register_downlink_callback(&dl_cb);
 	lorawan_register_dr_changed_callback(dr_changed_callback);
 	lorawan_enable_adr(true);
 
-	/* OTAA-join loop. */
+	/* OTAA-join loop.
+	 *
+	 * DevNonce must increase monotonically across boots AND across retries
+	 * within a boot - LoRaWAN 1.0.4+ / 1.1 (ChirpStack's default) enforce
+	 * this and silently drop JoinRequests that replay a previously-seen
+	 * nonce. We persist the last-used value to NVS and bump it before every
+	 * attempt. Zephyr's loramac-node wrapper writes join_cfg->otaa.dev_nonce
+	 * straight into the crypto context when CONFIG_LORAWAN_NVM_NONE=y, so
+	 * without this the node would transmit DevNonce=1 forever. */
 	for (;;) {
+		uint16_t nonce = 0U;
+
 		lw_keys_get(&keys);
 		if (!lw_keys_have_credentials()) {
+			k_sleep(K_SECONDS(30));
+			continue;
+		}
+
+		rc = lw_keys_next_dev_nonce(&nonce);
+		if (rc != 0) {
+			LOG_ERR("DevNonce alloc failed: %d", rc);
 			k_sleep(K_SECONDS(30));
 			continue;
 		}
@@ -229,9 +259,9 @@ static void lw_thread_fn(void *a, void *b, void *c)
 		join.otaa.join_eui = keys.join_eui;
 		join.otaa.app_key = keys.app_key;
 		join.otaa.nwk_key = keys.app_key;
-		join.otaa.dev_nonce = 0u;
+		join.otaa.dev_nonce = nonce;
 
-		LOG_INF("LoRaWAN: joining (OTAA)...");
+		LOG_INF("LoRaWAN: joining (OTAA), DevNonce=%u", (unsigned int)nonce);
 		rc = lorawan_join(&join);
 		if (rc == 0) {
 			LOG_INF("LoRaWAN: joined");
@@ -242,7 +272,8 @@ static void lw_thread_fn(void *a, void *b, void *c)
 			return;
 		}
 
-		LOG_WRN("LoRaWAN join failed: %d, retry in 60s", rc);
+		LOG_WRN("LoRaWAN join failed: %d (DevNonce=%u), retry in 60s",
+			rc, (unsigned int)nonce);
 		k_sleep(K_SECONDS(60));
 	}
 }
@@ -252,8 +283,9 @@ static void lw_send_uplink(void)
 {
 	struct scale_uplink pkt;
 	bool joined;
-	int32_t grams_local, vbatt_local;
+	int32_t grams_local, vbatt_local, raw_local;
 	bool have_sample_local, cal_valid_local;
+	int16_t grams_clamped;
 	int rc;
 
 	cal_valid_local = cal_is_valid();
@@ -261,6 +293,7 @@ static void lw_send_uplink(void)
 	k_mutex_lock(&g.lock, K_FOREVER);
 	joined = g.lw_joined;
 	grams_local = g.grams;
+	raw_local = g.raw;
 	vbatt_local = g.vbatt_mv;
 	have_sample_local = g.have_sample;
 	k_mutex_unlock(&g.lock);
@@ -269,7 +302,7 @@ static void lw_send_uplink(void)
 		return;
 	}
 
-	pkt.version = 1;
+	pkt.version = UL_VERSION;
 	pkt.flags = 0;
 	if (cal_valid_local) {
 		pkt.flags |= UL_FLAG_CAL_VALID;
@@ -285,7 +318,9 @@ static void lw_send_uplink(void)
 		pkt.vbatt_dv_be = (int16_t)sys_cpu_to_be16((uint16_t)INT16_MIN);
 	}
 
-	pkt.grams_be = (int32_t)sys_cpu_to_be32((uint32_t)grams_local);
+	grams_clamped = (int16_t)CLAMP(grams_local, INT16_MIN, INT16_MAX);
+	pkt.grams_be = (int16_t)sys_cpu_to_be16((uint16_t)grams_clamped);
+	pkt.raw_adc_be = (int32_t)sys_cpu_to_be32((uint32_t)raw_local);
 
 	rc = lorawan_send(LW_TX_PORT, (uint8_t *)&pkt, sizeof(pkt),
 			  LORAWAN_MSG_UNCONFIRMED);
@@ -300,7 +335,8 @@ static void lw_send_uplink(void)
 	if (rc != 0) {
 		LOG_WRN("lorawan_send rc=%d", rc);
 	} else {
-		LOG_INF("uplink sent: %d g, vbatt=%d mV", grams_local, vbatt_local);
+		LOG_INF("uplink sent: %d g (raw=%d), vbatt=%d mV",
+			grams_local, raw_local, vbatt_local);
 	}
 }
 
